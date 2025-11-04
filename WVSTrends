@@ -1,0 +1,752 @@
+###### WVS Trend data 1981-2022 ######
+
+# Download/load packages
+library(foreign) 
+library(haven)
+library(tidyverse)
+library(ggplot2)
+library(GGally) # extension to ggplot2
+library(stargazer)
+library(lmtest)
+library(car)
+library(dplyr)
+library(labelled)
+library(broom)
+library(mice)
+library(lme4)
+library(Matrix)
+library(sjPlot)
+library(ggeffects)
+library(kableExtra)
+
+##### 1.DOWLOAD DATA, FILTER COUNTRY AND VARIABLES #####
+df <- readRDS("WVSTRENDS_1981_2022_rds_v4_0.rds")
+
+##### 1.1. SELECT VARIABLES #####
+variables_to_select <- c("A098", "A099", "A100", "A104", #Active/inactive: 098-104 = church, sport, cultural, professional #other
+                         "A106", "A106B", "A106C",#Active/inactive: 106-106C = other org, consumer, self help #other
+                         "A064", "A065", "A066", #Member belong to: 064-A055 = social welfare for elderly, religious, cultural #other
+                         "A072", "A073", "A074", #Member belong to: 072-074 = proff., youth work, sports #other
+                         "A075", "A077", "A079", #Member belong to: 075-079 = womens, health, other groups #other
+                         "A101", "A102", "A103", "A105", #Active/inactive: 101-103 + 105 = labour u., political p., environmental org., humanitarian org. #political
+                         "A067", "A068", "A069", #Member belong to: 067-069 = labour u., political p., local pol. actions #political
+                         "A070", "A071","A071B",  #Member belong to: 070-071B = human rights org., environmental groups, conservation/env. org #political
+                         "A071C", "A078", "A080_01", #Member belong to: 071C-078, A080_01 = animal rights, peace movement, humanitarian/charity #political
+                         "E025", "E025B", #Political action + pol.act. recently: Sign petitions
+                         "E026", "E026B",  #Political action + pol.act. recently: Join boycotts
+                         "E027", "E221B", #Political action + pol.act. recently: lawful/peaceful demo
+                         "E028", #Political action + pol.act. recently: Strikes
+                         "E029", #Political action + pol.act. recently: Occupy buildings
+                         "E222", "E222B", #Political action + pol.act. recently: Other
+                         "E033", #Self positioning on political scale #dependent variable
+                         "A080", #Member belong to: None
+                         "S006", #Original respondent number
+                         "s002", #WVS WAVES
+                         "S020", #Year of survey
+                         "COUNTRY_ALPHA", #Country codes #DEU + USA
+                         "X003R", #Age recoded 6 intervalls
+                         "X001", #Gender
+                         "X025", "X045", "X047R_WVS", #Edu., social class, income #control variables
+                         "S017") #Weights
+
+
+selected_data <- df %>%
+  select(all_of(variables_to_select))   
+# Comment: Error occured: "Elements `A106D` and `E028B` don't exist". Variables deleted from dataset. 
+# Selected data run again without error.
+
+
+##### FILTER COUNTRY #####
+selected_filtered <- selected_data %>%
+  filter(COUNTRY_ALPHA=="DEU"|COUNTRY_ALPHA=="USA")
+
+### Check observations per country
+table(selected_filtered$COUNTRY_ALPHA) 
+
+# New Codebook
+codebook <- labelled::generate_dictionary(selected_filtered)
+
+# -------------------------------
+
+
+# ------------------- ##### RECODE AND CLEAN ##### --------------------------
+
+### SURVEY VARIABLES TO INTEGER/NUMERIC VALUES ###
+survey_vars <- c("A098", "A099", "A100", "A104",
+                 "A106", "A106B", "A106C",
+                 "A064", "A065", "A066",
+                 "A072", "A073", "A074",
+                 "A075", "A077", "A079",
+                 "A101", "A102", "A103", "A105",
+                 "A067", "A068", "A069",
+                 "A070", "A071","A071B",
+                 "A071C", "A078", "A080_01",
+                 "E025", "E025B", "E026", "E026B",
+                 "E027", "E221B", "E028", "E029",
+                 "E222", "E222B", "E033", "A080")
+
+
+# Recode survey variables to numeric
+selected_filtered2 <- selected_filtered %>%
+  mutate(across(all_of(survey_vars), as.numeric))
+
+
+##### COUNTRY AND WAVE VARIABLES ##### 
+
+### CONVERT TO FACTOR
+selected_filtered3 <- selected_filtered2 %>%
+  mutate(
+    COUNTRY_ALPHA = factor(COUNTRY_ALPHA, levels = c("DEU", "USA")),
+    s002 = as_factor(s002)
+  )
+
+### CHECK
+glimpse(selected_filtered3 %>% select(COUNTRY_ALPHA, s002))
+
+# -----------------------------
+
+##### GENDER VARIABLE #####
+
+### CONVERT TO FACTOR
+selected_filtered4 <- selected_filtered3 %>%
+  mutate(
+    X001 = factor(X001, levels = c("1", "2")),
+  )
+
+### CHECK
+table(as.numeric(selected_filtered4$X001), useNA = "ifany")
+
+
+# -----------------------------
+
+##### AGE VARIABLE #####
+selected_filtered5 <- selected_filtered4 %>%
+  mutate(X003R = as.integer(X003R))
+
+### CHECK FOR NA
+sum(selected_filtered5$X003R == -1, na.rm = TRUE)
+
+### FILTER NA
+selected_filtered6 <- selected_filtered5 %>%
+  filter(X003R != -1)
+
+### CHECK 
+sum(selected_filtered6$X003R == -1, na.rm = TRUE)
+
+
+# ------------------------------
+
+##### WEIGHT VARIABLE #####
+
+### CONVERT TO NUMERIC
+selected_filtered7 <- selected_filtered6 %>%
+  mutate(S017 = as.numeric(S017)) %>%
+  filter(!is.na(S017))
+
+# --------------------------------
+
+##### EDUCATION LEVEL VARIABLE #####
+
+### CONVERT TO NUMERIC
+selected_filtered8 <- selected_filtered7 %>%
+  mutate(X025 = as.numeric(X025))
+
+### RECODE VALUES AND RECODE NA VALUES 
+selected_filtered9 <- selected_filtered8 %>%
+  mutate(
+    X025 = case_when(
+      X025 %in% c(1,2) ~ 1,            # Elementary
+      X025 %in% c(3,4,5,6) ~ 2,        # Secondary
+      X025 %in% c(7,8) ~ 3,            # Tertiary
+      X025 %in% c(-1,-2,-3,-4,-5) ~ NA_real_,  # Missing codes
+      TRUE ~ NA_real_                   # Safety catch
+    )
+  )
+
+### ADD FACTOR LABELS
+selected_filtered10 <- selected_filtered9 %>%
+  mutate(
+    X025 = factor(X025,
+                  levels = c(1,2,3),
+                  labels = c("Elementary","Secondary","Tertiary"))
+  )
+
+### CHECK
+table(selected_filtered10$X025, useNA = "ifany")
+
+
+# ----------------------------
+
+##### INCOME VARIABLE #####
+
+### CONVERT TO NUMERIC
+selected_filtered11 <- selected_filtered10 %>%
+  mutate(X047R_WVS = as.numeric(X047R_WVS))
+
+### FILTER NA VALUES 
+selected_filtered12 <- selected_filtered11 %>%
+  mutate(
+    X047R_WVS = case_when(
+      X047R_WVS %in% 1:3 ~ as.numeric(X047R_WVS),   # keep valid categories
+      X047R_WVS %in% c(-1,-2,-5) ~ NA_real_,        # WVS missing codes -> NA
+      TRUE ~ NA_real_                                # safety catch
+    )
+  )
+
+### CHECK
+table(selected_filtered12$X047R_WVS, useNA = "ifany")
+
+
+# ------------------------------
+
+##### SOCIAL CLASS VARIABLE #####
+
+### FILTER AND RECODE NA
+selected_filtered13 <- selected_filtered12 %>%
+  mutate(across(
+    c(X045),  
+    ~ ifelse(.x %in% c(-5, -4, -3, -2, -1), NA, .x)
+  ))
+
+### CHECK
+selected_filtered13  %>%
+  count(X045)  
+
+
+# ----------------------------
+
+##### POLITICAL SCALE VARIABLE #####
+
+### CONVERT AND RECODE NA
+selected_filtered14 <- selected_filtered13 %>%
+  mutate(across(
+    c(E033),  
+    ~ ifelse(.x %in% c(-5, -4, -2, -1), NA, .x)
+  ))
+
+
+### CHECK
+nacheck <- selected_filtered14 %>%
+  summarise(
+    total_rows = n(),
+    na_rows = sum(is.na(E033)),
+    percent_na = mean(is.na(E033)) * 100
+  )
+
+nacheck
+
+# -----------------------------------------
+
+###### FILTER WVS WAVE ######
+selected_filtered15 <- selected_filtered14 %>%
+  filter(
+    s002 %in% c("1994-1998", "2005-2009", "2010-2014", "2017-2022"),  # Behold kun ønskede perioder
+    S020 >= 1994 & S020 <= 2022                                      # Behold kun år innenfor disse periodene
+  ) %>%
+  filter(!(s002 %in% c("1981-1984", "1989-1993", "1999-2004")))# Fjern perioder med 0 observasjoner
+
+selected_filtered16 <- selected_filtered15 %>%
+  mutate(s002 = droplevels(s002))
+
+table(selected_filtered16$s002, selected_filtered16$COUNTRY_ALPHA)
+
+# ---------------------------------------
+
+##### YEAR VARIABLE #####
+
+### CONVERT TO NUMERIC
+selected_filtered17 <- selected_filtered16 %>%
+  mutate(S020 = as.numeric(S020))
+
+table(selected_filtered17$S020, selected_filtered17$COUNTRY_ALPHA)
+
+# ---------------------------------------
+
+
+
+# ----------------- ##### RECODE AND COMBINE QUESTIONAIRE VARIABLES ##### -------------------------
+
+##### ACTIVE/INACTIVE ORGANISATIONS + MEMBERS BELONG TO ORGANISATIONS (Not political) #####
+### COMBINE VARIABLES 
+activeinactive_vars_combined <- c("A098", "A099", "A100", "A104", #Active/inactive: 098-104 = church, sport, cultural, professional #other
+                                  "A106", "A106B", "A106C",#Active/inactive: 106-106C = other org, consumer, self help #other
+                                  "A064", "A065", "A066", #Member belong to: 064-A055 = social welfare for elderly, religious, cultural #other
+                                  "A072", "A073", "A074", #Member belong to: 072-074 = proff., youth work, sports #other
+                                  "A075", "A077", "A079")
+### RECODE NA AND VALUES
+df_recoded <- selected_filtered17 %>%
+  mutate(
+    across(
+      all_of(activeinactive_vars_combined),
+      ~ case_when(
+        .x == 2 ~ 1L,          # 2 becomes 1
+        .x %in% c(0, 1) ~ 0L,  # Both 0 and 1 become 0
+        .x %in% c(-5, -4, -2, -1) ~ NA_integer_,
+        TRUE ~ NA_integer_      
+      )) %>%
+      mutate(
+        activeinactive_vars_combined = case_when( 
+          if_any(all_of(activeinactive_vars_combined), ~ .x == 1) ~ 1L,  # Any 1 (original 2) → 1
+          if_any(all_of(activeinactive_vars_combined), ~ .x == 0) ~ 0L,  # Any 0 (original 0/1) → 0
+          TRUE ~ NA_integer_                                    # All NA → NA
+        )
+      )
+  )
+
+
+
+##### POLITICAL ACTIVE/INACTIVE ORGANISATIONS + MEMBERS BELONG TO ORGANISATIONS #####
+### COMBINE VARIABLES
+polactiveinactive_vars_combined <- c("A101", "A102", "A103", "A105", #Active/inactive: 101-103 + 105 = labour u., political p., environmental org., humanitarian org. #political
+                                        "A067", "A068", "A069", #Member belong to: 067-069 = labour u., political p., local pol. actions #political
+                                        "A070", "A071","A071B",  #Member belong to: 070-071B = human rights org., environmental groups, conservation/env. org #political
+                                        "A071C", "A078", "A080_01")
+
+
+### RECODE 
+df_recoded2 <- df_recoded %>%
+  mutate(
+    across(
+      all_of(polactiveinactive_vars_combined),
+      ~ case_when(
+        .x == 2 ~ 1L,          # 2 becomes 1
+        .x %in% c(0, 1) ~ 0L,  # Both 0 and 1 become 0
+        .x %in% c(-5, -4, -2, -1) ~ NA_integer_,
+        TRUE ~ NA_integer_      
+      )) %>%
+      mutate(
+        polactiveinactive_vars_combined = case_when( 
+          if_any(all_of(polactiveinactive_vars_combined), ~ .x == 1) ~ 1L,  # Any 1 (original 2) → 1
+          if_any(all_of(polactiveinactive_vars_combined), ~ .x == 0) ~ 0L,  # Any 0 (original 0/1) → 0
+          TRUE ~ NA_integer_                                    # All NA → NA
+        )
+      )
+  )
+
+
+
+# -------- ##### POLITICAL ACTION VARIABLE ##### ------------------
+
+### COMBINE VARIABLES
+pol_act <- c("E025", "E025B", #Political action + pol.act. recently: Sign petitions
+             "E026", "E026B",  #Political action + pol.act. recently: Join boycotts
+             "E027", "E221B", #Political action + pol.act. recently: lawful/peaceful demo
+             "E028", #Political action + pol.act. recently: Strikes
+             "E029", #Political action + pol.act. recently: Occupy buildings
+             "E222", "E222B") 
+
+### CONVERT MISSING AND RECODE VALUES
+dfrecoded3 <- df_recoded2 %>%
+  mutate(
+    across(
+      all_of(pol_act),
+      ~ case_when(
+        .x == 1 ~ 1L,          # 1 stays as 1 (political action taken)
+        .x %in% c(2, 3) ~ 0L,  # 2 and 3 become 0 (no action)
+        .x %in% c(-5, -4, -2, -1) ~ NA_integer_,
+        TRUE ~ NA_integer_      
+      )) %>%
+      mutate(
+        pol_act = case_when(
+          if_any(all_of(pol_act), ~ .x == 1) ~ 1L,  # Any 1 → 1 priority
+          if_any(all_of(pol_act), ~ .x == 0) ~ 0L,  # Any 0 → 0 
+          TRUE ~ NA_integer_                        # All NA → NA
+        )
+      )
+  )
+
+### TEST 
+dfrecoded3 %>%
+  count(pol_act) 
+
+
+# -------------------- NEW DATAFRAME AND RENAME VARIABLES -----------------
+
+##### CHOOSE NEW VARIABLES ###### 
+new_vars <- c("S006","s002", "S020","COUNTRY_ALPHA", "X003R", "X001","X025", "X045",  # Control variables
+              "X047R_WVS", "S017", # Control variables
+              "E033", # dependent 
+              "activeinactive_vars_combined",
+              "polactiveinactive_vars_combined",
+              "pol_act")
+
+# NEW DATAFRAME
+new_varsdf <- dfrecoded3 %>%
+  select(all_of(new_vars))
+
+
+#### RENAME VARIABLES #####
+new_varsdf2 <- new_varsdf %>%
+  rename(Respondent_nr = S006, Country = COUNTRY_ALPHA, WVS_Wave = s002, Year = S020,
+         Age_group = X003R, Gender = X001,Education_level = X025,SClass_subjective = X045, 
+         Income = X047R_WVS, Left_right = E033, Weights = S017,
+         ActiveOrg = activeinactive_vars_combined,
+         PolOrg = polactiveinactive_vars_combined,
+         PolAction = pol_act)
+
+
+codebook <- labelled::generate_dictionary(new_varsdf3)
+
+
+# ----------- ##### ANALYSIS ##### --------------
+
+
+### SIMPLE LINEAR MODELLING 
+# Age group into numeric
+new_varsdf2$Age_group <- as.integer(new_varsdf2$Age_group)
+
+#Education into numeric
+new_varsdf2$Education_index <- as.numeric(new_varsdf2$Education_level)
+
+# New centered YEAR variable
+new_varsdf3 <- new_varsdf2 %>%
+  mutate(Year_centered = Year - mean(Year, na.rm = TRUE))
+
+
+
+# SPLIT DATASET
+usa_data_year <- new_varsdf3 %>% filter(Country == "USA")
+deu_data_year <- new_varsdf3 %>% filter(Country == "DEU")
+
+
+# SPLIT WITHOUT YEAR CENTERED
+usa_data_notc <- new_varsdf2 %>% filter(Country == "USA")
+deu_data_notc <- new_varsdf2 %>% filter(Country == "DEU")
+
+### USA Model - Year centered
+# Only Left-right, year centered and ActivOrg, PolOrg
+usa_model_year <- lm(Left_right ~ Year_centered + ActiveOrg + PolOrg, data = usa_data_year)
+
+# Add Political action
+usa_model_year2 <- lm(Left_right ~ Year_centered + ActiveOrg + PolOrg + PolAction, data = usa_data_year)
+
+# Add control variables such as social class, education and income
+usa_model_year3 <- lm(Left_right ~ Year_centered + ActiveOrg + PolOrg + PolAction +
+                        SClass_subjective + Income + Education_index , data = usa_data_year)
+
+### USA Model - Year centered Weighted with all variables
+usa_model_year_w <- lm(Left_right ~ Year_centered + ActiveOrg + PolOrg + PolAction +
+                         SClass_subjective + Income + Education_index  + Gender + Age_group, data = usa_data_year, weights = Weights)
+
+
+# SJ MODEL - USA
+tab_model(
+  list(
+    usa_model_year,
+    usa_model_year2,
+    usa_model_year3,
+    usa_model_year_w
+  ),
+  title = "USA",
+  dv.labels = c("Model 1", "Model 2", "Model 3", "Weighted Model"),
+  show.se = TRUE,
+  show.aic = TRUE,
+  show.rmse = TRUE,
+  show.loglik = TRUE,
+  p.style = "stars",
+  digits = 3,
+  pred.labels = c(
+    "Year (centered)", "Active Org", "Political Org",
+    "Political Action", "Social Class", "Income",
+    "Education Level", "Gender2" = "Gender", "Age Group"
+  )
+)
+
+
+#### GERMANY #####
+### DEU Model - Year centered
+# Only Left-right, year centered and ActivOrg, PolOrg
+deu_model_year <- lm(Left_right ~ Year_centered + ActiveOrg + PolOrg, data = deu_data_year)
+
+# Add Political action
+deu_model_year2 <- lm(Left_right ~ Year_centered + ActiveOrg + PolOrg + PolAction, data = deu_data_year)
+
+# Add control variables such as social class, education and income
+deu_model_year3 <- lm(Left_right ~ Year_centered + ActiveOrg + PolOrg + PolAction +
+                        SClass_subjective + Income + Education_index, data = deu_data_year)
+
+### DEU Model - Year centered Weighted with all variables
+deu_model_year_w <- lm(Left_right ~ Year_centered + ActiveOrg + PolOrg + PolAction +
+                         SClass_subjective + Income + Education_index  + Gender + Age_group, data = deu_data_year, weights = Weights)
+
+# SJ MODEL - GERMANY
+tab_model(
+  list(
+    deu_model_year,
+    deu_model_year2,
+    deu_model_year3,
+    deu_model_year_w
+  ),
+  title = "GERMANY",
+  dv.labels = c("Model 1", "Model 2", "Model 3", "Weighted Model"),
+  show.se = TRUE,
+  show.aic = TRUE,
+  show.rmse = TRUE,
+  show.loglik = TRUE,
+  p.style = "stars",
+  digits = 3,
+  pred.labels = c(
+    "Year (centered)", "Active Org", "Political Org",
+    "Political Action", "Social Class", "Income",
+    "Education Level", "Gender2" = "Gender", "Age Group"
+  )
+)
+
+
+# --------------------------------------------------------------
+
+
+# Models based on Wave:
+
+##### 14. Model 2 - Based on wave (categorical) with centered year
+usa_model_wave <- lm(Left_right ~ factor(WVS_Wave) + ActiveOrg + PolOrg
+                     + Age_group, data = usa_data_year)
+
+deu_model_wave <- lm(Left_right ~ factor(WVS_Wave) + ActiveOrg + PolOrg + 
+                       Age_group, data = deu_data_year)
+
+
+                  
+
+
+library(ggplot2)
+library(broom)
+library(dplyr)
+
+# --- Tidy the model outputs ---
+usa_coef <- broom::tidy(usa_model_wave) %>%
+  mutate(Country = "USA")
+
+deu_coef <- broom::tidy(deu_model_wave) %>%
+  mutate(Country = "Germany")
+
+# Combine both
+coef_data <- bind_rows(usa_coef, deu_coef) %>%
+  filter(term != "(Intercept)")  # remove intercept
+
+
+coef_data$term <- as.character(coef_data$term)
+
+coef_data$term <- dplyr::recode(coef_data$term,
+                                "factor(WVS_Wave)2005-2009" = "Wave 2 (2005-2009)",
+                                "factor(WVS_Wave)2010-2014" = "Wave 3 (2010-2014)",
+                                "factor(WVS_Wave)2017-2022" = "Wave 4 (2017-2022)",
+                                "ActiveOrg" = "Active Organization",
+                                "PolOrg" = "Political Organization",
+                                "Age_group" = "Age Group"
+)
+
+# Make it a factor again for plotting, in the order you want
+coef_data$term <- factor(coef_data$term,
+                         levels = c("Wave 2 (2005-2009)",
+                                    "Wave 3 (2010-2014)",
+                                    "Wave 4 (2017-2022)",
+                                    "Active Organization",
+                                    "Political Organization",
+                                    "Age Group"))
+
+
+
+library(broom)
+library(dplyr)
+library(ggplot2)
+
+
+usa_coef <- broom::tidy(usa_model_wave) %>%
+  mutate(
+    Country = "USA",
+    conf.low = confint(usa_model_wave)[,1],
+    conf.high = confint(usa_model_wave)[,2]
+  ) %>%
+  filter(term != "(Intercept)")
+
+
+
+deu_coef <- broom::tidy(deu_model_wave) %>%
+  mutate(
+    Country = "Germany",
+    conf.low = confint(deu_model_wave)[,1],
+    conf.high = confint(deu_model_wave)[,2]
+  ) %>%
+  filter(term != "(Intercept)")
+
+
+
+# --- Combine both datasets ---
+coef_data <- bind_rows(usa_coef, deu_coef)
+
+# --- Recode terms for readability ---
+coef_data$term <- as.character(coef_data$term)
+coef_data$term <- dplyr::recode(coef_data$term,
+                                "factor(WVS_Wave)2005-2009" = "Wave 2 (2005-2009)",
+                                "factor(WVS_Wave)2010-2014" = "Wave 3 (2010-2014)",
+                                "factor(WVS_Wave)2017-2022" = "Wave 4 (2017-2022)",
+                                "ActiveOrg" = "Active Organization",
+                                "PolOrg" = "Political Organization",
+                                "Age_group" = "Age Group")
+
+# --- Make term a factor to control order in the plot ---
+coef_data$term <- factor(coef_data$term,
+                         levels = c("Wave 2 (2005-2009)",
+                                    "Wave 3 (2010-2014)",
+                                    "Wave 4 (2017-2022)",
+                                    "Active Organization",
+                                    "Political Organization",
+                                    "Age Group"))
+
+# --- Create forest plot ---
+ggplot(coef_data, aes(x = estimate, y = term, color = Country)) +
+  geom_point(position = position_dodge(width = 0.5), size = 3) +
+  geom_errorbarh(aes(xmin = conf.low, xmax = conf.high),
+                 height = 0.2, position = position_dodge(width = 0.5)) +
+  scale_color_manual(values = c("USA" = "blue", "Germany" = "orange")) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  labs(x = "Coefficient Estimate", y = "", title = "Forest Plot of Model Coefficients") +
+  theme_minimal(base_size = 14)
+
+
+
+# ----------- Pooled model ----------------
+
+##### POOLED MODEL
+pooled_model <- lm(Left_right ~ Year_centered * Country + ActiveOrg + 
+                     PolOrg + PolAction + SClass_subjective + Income + Education_index, 
+                   data = new_varsdf3)
+
+summary(pooled_model)
+
+# Stargazer pooled model
+stargazer(pooled_model,
+          type = "text",
+          out = "pooled_model_table.txt",# "html" or "latex" for output files
+          title = "Pooled Model: DEU and USA",
+          dep.var.labels = c("Left-right Ideology"),
+          covariate.labels = c(
+            "Year (centered)", "Country (USA)", "Active Org",
+            "Political Org", "Political Action", "Social Class",
+            "Income", "Education Index", "Year × Country (USA)"
+          ),
+          digits = 3,
+          star.cutoffs = c(0.05, 0.01, 0.001),
+          report = "vc*s")
+) 
+
+
+##### ------ MULTILEVEL ANALYSIS -----------
+
+
+library(lme4)
+
+pooled_model_wave <- lmer(
+  Left_right ~ Year_centered * Country + ActiveOrg + PolOrg * Country + 
+    PolAction + Age_group + Income + Education_index +
+    (1 | WVS_Wave),
+  data = new_varsdf3
+)
+
+pooled_model_wave
+
+
+
+stargazer(pooled_model_wave,
+          type = "text",          # "text" prints to console; "html" or "latex" to save
+          title = "Multilevel Model: Left-right Ideology Across Waves",
+          dep.var.labels = c("Left-right Ideology"),
+          covariate.labels = c(
+            "Year (centered)", 
+            "Country (USA)", 
+            "Active Org", 
+            "Political Org", 
+            "PolOrg × Country",
+            "Political Action", 
+            "Age Group", 
+            "Income", 
+            "Education Index", 
+            "Year × Country (USA)"
+          ),
+          digits = 3,
+          star.cutoffs = c(0.05, 0.01, 0.001),
+          report = "vc*s") 
+
+
+###### extra
+
+library(ggplot2)
+library(dplyr)
+
+# Prepare data: group, summarize, and make factors
+plot_data1 <- new_varsdf3 %>%
+  filter(!is.na(Left_right), !is.na(ActiveOrg)) %>%  # remove NAs
+  group_by(WVS_Wave, Country, ActiveOrg) %>%
+  summarise(
+    mean_left_right = mean(Left_right),
+    sd_left_right = sd(Left_right),
+    n = n(),
+    se = sd_left_right / sqrt(n),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    ActiveOrg = factor(ActiveOrg, levels = c(0,1), labels = c("Not Active", "Active")),
+    WVS_Wave = factor(WVS_Wave, levels = c("1994-1998","2005-2009","2010-2014","2017-2022"))
+  )
+
+# Plot
+ggplot(plot_data1, aes(x = WVS_Wave, y = mean_left_right, color = ActiveOrg, group = ActiveOrg)) +
+  geom_line(size = 1) +
+  geom_point(size = 2) +
+  geom_errorbar(aes(ymin = mean_left_right - se, ymax = mean_left_right + se), width = 0.2) +
+  facet_wrap(~ Country) +
+  scale_color_manual(values = c("Not Active" = "grey", "Active" = "blue")) +
+  labs(
+    title = "Left-Right Ideology Over Time by Organizational Membership",
+    x = "Survey Wave",
+    y = "Mean Left-Right Score",
+    color = "Active in Org"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.position = "bottom",
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+
+
+# Summarize data for PolOrg
+plot_polorg <- new_varsdf3 %>%
+  filter(!is.na(Left_right), !is.na(PolOrg)) %>%
+  group_by(WVS_Wave, Country, PolOrg) %>%
+  summarise(
+    mean_left_right = mean(Left_right),
+    sd_left_right = sd(Left_right),
+    n = n(),
+    se = sd_left_right / sqrt(n),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    PolOrg = factor(PolOrg, levels = c(0,1), labels = c("Not Member", "Member")),
+    WVS_Wave = factor(WVS_Wave, levels = c("1994-1998","2005-2009","2010-2014","2017-2022"))
+  )
+
+# Plot
+ggplot(plot_polorg, aes(x = WVS_Wave, y = mean_left_right, color = PolOrg, group = PolOrg)) +
+  geom_line(size = 1) +
+  geom_point(size = 2) +
+  geom_errorbar(aes(ymin = mean_left_right - se, ymax = mean_left_right + se), width = 0.2) +
+  facet_wrap(~ Country) +
+  scale_color_manual(values = c("Not Member" = "grey", "Member" = "blue")) +
+  labs(
+    title = "Left-Right Ideology Over Time by Political Organization Membership",
+    x = "Survey Wave",
+    y = "Mean Left-Right Score",
+    color = "Political Org Membership"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.position = "bottom",
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+
+
+
+
