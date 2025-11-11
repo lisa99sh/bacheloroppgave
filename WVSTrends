@@ -1,3 +1,4 @@
+
 ###### WVS Trend data 1981-2022 ######
 
 # Download/load packages
@@ -235,6 +236,10 @@ nacheck <- selected_filtered14 %>%
 
 nacheck
 
+selected_filtered14  %>%
+  count(E033) 
+
+
 # -----------------------------------------
 
 ###### FILTER WVS WAVE ######
@@ -385,7 +390,7 @@ new_varsdf2 <- new_varsdf %>%
          PolAction = pol_act)
 
 
-codebook <- labelled::generate_dictionary(new_varsdf3)
+codebook <- labelled::generate_dictionary(new_varsdf2)
 
 
 # ----------- ##### ANALYSIS ##### --------------
@@ -690,6 +695,8 @@ plot_data1 <- new_varsdf3 %>%
     WVS_Wave = factor(WVS_Wave, levels = c("1994-1998","2005-2009","2010-2014","2017-2022"))
   )
 
+
+
 # Plot
 ggplot(plot_data1, aes(x = WVS_Wave, y = mean_left_right, color = ActiveOrg, group = ActiveOrg)) +
   geom_line(size = 1) +
@@ -745,6 +752,11 @@ ggplot(plot_polorg, aes(x = WVS_Wave, y = mean_left_right, color = PolOrg, group
     legend.position = "bottom",
     axis.text.x = element_text(angle = 45, hjust = 1)
   )
+
+
+
+
+
 
 
 
